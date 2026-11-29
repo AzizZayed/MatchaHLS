@@ -109,3 +109,18 @@ gcc shape_out.c -o shape_out
 # 9.00
 ```
 
+## Citing MatchaHLS
+
+If you use MatchaHLS, please consider citing the relevant publication:
+
+```bibtex
+@inproceedings{zayed2027matchahls,
+    author = {Zayed, Abd-El-Aziz and Teng, Paul and Dubach, Christophe},
+    title = {MatchaHLS: Bringing Pattern Matching to Existing High-Level Synthesis Toolchains},
+    year = {2027},
+    booktitle = {Design, Automation and Test in Europe Conference (DATE)},
+    keywords = {High-Level Synthesis, Pattern Matching, Sum Types, FPGA},
+    series = {DATE '27},
+    note = {To appear}
+}
+```
