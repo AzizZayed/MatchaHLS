@@ -1,0 +1,165 @@
+// ledger -- Spade port of bench/ledger/intel/ledger.cpp (unoptimized baseline).
+//
+// A bank ledger over 16 accounts applying a fixed batch of exactly 32
+// transactions (no terminator; the trip count is static). Transactions are a
+// sum type dispatched by match; balances live in an on-chip RAM (BRAM-style,
+// registered reads) as in the hls_memory baseline. A refused WITHDRAW or
+// TRANSFER (insufficient source balance) changes nothing.
+//
+// Timing: II = 3 cycles/txn (Fetch, Read, Exec); Transfer takes 4 (second
+// balance write through the single write port).
+//
+// Host encoding (prog_raw, uint<42>):
+//   tag[1:0] (0=Deposit 1=Withdraw 2=Transfer 3=Interest),
+//   f1[5:2] = acct / src, f2[9:6] = dst, amt[41:10] = amt / rate_bp.
+//
+// Readback: after done_o, dbg_addr selects an account and dbg_rdata_o returns
+// its balance one cycle later (this is the out[] copy of the C baseline).
+
+use std::ops::comb_div;
+
+enum Txn {
+    Deposit{acct: uint<4>, amt: int<32>},
+    Withdraw{acct: uint<4>, amt: int<32>},
+    Transfer{src: uint<4>, dst: uint<4>, amt: int<32>},
+    Interest{acct: uint<4>, rate_bp: int<32>},
+}
+
+fn decode(raw: uint<42>) -> Txn {
+    let bits = raw.as_bits();
+    let tag: uint<2> = bits[0..2].as_uint();
+    let f1: uint<4> = bits[2..6].as_uint();
+    let f2: uint<4> = bits[6..10].as_uint();
+    let amt: int<32> = bits[10..42].as_int();
+    match tag {
+        0 => Txn::Deposit$(acct: f1, amt),
+        1 => Txn::Withdraw$(acct: f1, amt),
+        2 => Txn::Transfer$(src: f1, dst: f2, amt),
+        _ => Txn::Interest$(acct: f1, rate_bp: amt),
+    }
+}
+
+enum State {
+    Idle,
+    Fetch,
+    Read,
+    Exec,
+    Exec2,
+    Done,
+}
+
+#[no_mangle(all)]
+entity run_ledger(
+    clk: clock,
+    rst: bool,
+    start: bool,
+    prog_we: bool,
+    prog_addr: uint<5>,
+    prog_raw: uint<42>,
+    dbg_addr: uint<4>,
+    done_o: inv &bool,
+    dbg_rdata_o: inv &int<32>,
+) {
+    decl pc;
+    decl state;
+    decl bal_w;
+    decl bal_a_r;
+    decl bal_b_r;
+
+    // Transaction memory: 32 txns, host write port, registered read.
+    let prog = inst std::mem::clocked_memory::<32, 1, 5, Txn>(
+        clk, [(prog_we, prog_addr, decode(prog_raw))]);
+    let prog_raddr: uint<5> = trunc(pc);
+    reg(clk) txn_r: Txn reset(rst: Txn::Deposit$(acct: 0, amt: 0)) =
+        inst std::mem::read_memory(prog, prog_raddr);
+
+    // Balance memory: 16 x int<32>, one write port, two read ports.
+    // Port a reads the primary account (acct / src), port b the transfer dst.
+    let bal = inst std::mem::clocked_memory::<16, 1, 4, int<32>>(clk, [bal_w]);
+
+    let acct_a: uint<4> = match txn_r {
+        Txn::Deposit$(acct, amt: _) => acct,
+        Txn::Withdraw$(acct, amt: _) => acct,
+        Txn::Transfer$(src, dst: _, amt: _) => src,
+        Txn::Interest$(acct, rate_bp: _) => acct,
+    };
+    let acct_b: uint<4> = match txn_r {
+        Txn::Transfer$(src: _, dst, amt: _) => dst,
+        _ => 0,
+    };
+
+    let in_read = match state {
+        State::Read => true,
+        _ => false,
+    };
+    let raddr_a: uint<4> = if in_read { acct_a } else { dbg_addr };
+    reg(clk) bal_a_r: int<32> = inst std::mem::read_memory(bal, raddr_a);
+    reg(clk) bal_b_r: int<32> = inst std::mem::read_memory(bal, acct_b);
+
+    // Balances start at 0: the Idle state sweeps a clearing write over all
+    // 16 accounts before start is honored (the C kernel's init loop).
+    decl clr_addr;
+    reg(clk) clr_addr: uint<4> reset(rst: 0) = match state {
+        State::Idle => clr_addr +. 1,
+        _ => 0,
+    };
+
+    // INTEREST: bal += (bal * rate_bp) / 10000, computed in 64 bits like C.
+    let prod: int<64> = match txn_r {
+        Txn::Interest$(acct: _, rate_bp) => bal_a_r * rate_bp,
+        _ => 0,
+    };
+    let interest_q: int<32> = trunc(comb_div(prod, 10000));
+
+    let bal_w: (bool, uint<4>, int<32>) = match state {
+        State::Idle => (true, clr_addr, 0),
+        State::Exec => match txn_r {
+            Txn::Deposit$(acct, amt) => (true, acct, trunc(bal_a_r + amt)),
+            Txn::Withdraw$(acct, amt) =>
+                (bal_a_r >= amt, acct, trunc(bal_a_r - amt)),
+            Txn::Transfer$(src, dst: _, amt) =>
+                (bal_a_r >= amt, src, trunc(bal_a_r - amt)),
+            Txn::Interest$(acct, rate_bp: _) =>
+                (true, acct, trunc(bal_a_r + interest_q)),
+        },
+        // Second half of an approved Transfer: credit dst. A self-transfer
+        // must be a net no-op (C debits then credits the same slot), so keep
+        // the old value in that case.
+        State::Exec2 => match txn_r {
+            Txn::Transfer$(src, dst, amt) =>
+                (true, dst, if src == dst { bal_b_r } else { trunc(bal_b_r + amt) }),
+            _ => (false, 0, 0),
+        },
+        _ => (false, 0, 0),
+    };
+
+    let transfer_ok = match txn_r {
+        Txn::Transfer$(src: _, dst: _, amt) => bal_a_r >= amt,
+        _ => false,
+    };
+
+    let pc_inc: uint<6> = pc +. 1;
+    reg(clk) pc: uint<6> reset(rst: 0) = match state {
+        State::Idle => 0,
+        State::Exec => pc_inc,
+        _ => pc,
+    };
+
+    let next_or_done = if pc_inc == 32 { State::Done } else { State::Fetch };
+    reg(clk) state: State reset(rst: State::Idle) = match state {
+        State::Idle => if start && clr_addr == 15 { State::Fetch } else { State::Idle },
+        State::Fetch => State::Read,
+        State::Read => State::Exec,
+        State::Exec => if transfer_ok { State::Exec2 } else { next_or_done },
+        State::Exec2 => if pc == 32 { State::Done } else { State::Fetch },
+        State::Done => State::Done,
+    };
+
+    reg(clk) done_r: bool reset(rst: false) = match state {
+        State::Done => true,
+        _ => false,
+    };
+
+    set done_o = &done_r;
+    set dbg_rdata_o = &bal_a_r;
+}

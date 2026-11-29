@@ -1,0 +1,232 @@
+// turtle -- Spade port of bench/turtle/intel/turtle_onchip.cpp and
+// turtle_offchip.cpp (unoptimized baselines).
+//
+// A 2D turtle on a 32x32 wrapping grid. Commands are a payload-free sum type
+// (6 tags in 3 bits); every pen-down FWD is a read-modify-write increment of
+// one display cell. The display is either an on-chip RAM (run_turtle_onchip,
+// host load + debug readback ports) or an external synchronous SRAM owned by
+// the testbench (run_turtle_offchip, 1-cycle read latency).
+//
+// Timing: II = 2 cycles/cmd (Fetch, Exec); a pen-down FWD takes 3 (extra Draw
+// cycle for the display read-modify-write); Halt parks in Done.
+//
+// Host encoding (prog_raw, uint<3>): the tag itself
+// (0=Fwd 1=Turn 2=Penup 3=Pendown 4=Home 5=Halt).
+
+enum Cmd {
+    Fwd,
+    Turn,
+    Penup,
+    Pendown,
+    Home,
+    Halt,
+}
+
+fn decode(raw: uint<3>) -> Cmd {
+    match raw {
+        0 => Cmd::Fwd,
+        1 => Cmd::Turn,
+        2 => Cmd::Penup,
+        3 => Cmd::Pendown,
+        4 => Cmd::Home,
+        _ => Cmd::Halt,
+    }
+}
+
+enum State {
+    Idle,
+    Fetch,
+    Exec,
+    Draw,
+    Done,
+}
+
+// The turtle itself, shared by both variants: fetches commands, tracks
+// position/heading/pen, and asks the caller to increment one display cell
+// (draw_addr, presented during Exec for the read, held for the write in
+// Draw). The caller owns the display.
+struct TurtleFront {
+    in_exec_fwd_pen: bool,
+    in_draw: bool,
+    draw_addr_now: uint<10>,
+    draw_addr_held: uint<10>,
+    done: bool,
+}
+
+entity turtle_core(
+    clk: clock,
+    rst: bool,
+    start: bool,
+    prog_we: bool,
+    prog_addr: uint<7>,
+    prog_raw: uint<3>,
+) -> TurtleFront {
+    decl pc;
+    decl state;
+
+    // Program memory: 128 commands, host write port, registered read.
+    let prog = inst std::mem::clocked_memory::<128, 1, 7, Cmd>(
+        clk, [(prog_we, prog_addr, decode(prog_raw))]);
+    reg(clk) cmd_r: Cmd reset(rst: Cmd::Halt) = inst std::mem::read_memory(prog, pc);
+
+    decl x;
+    decl y;
+    decl heading;
+    decl pen;
+
+    // One step along the heading, wrapping on the 32x32 grid (uint<5>
+    // wrap-around is exactly the & (DISP_W-1) masking of the C baseline).
+    let (nx, ny): (uint<5>, uint<5>) = match heading {
+        0 => (x +. 1, y),
+        1 => (x, y +. 1),
+        2 => (x -. 1, y),
+        _ => (x, y -. 1),
+    };
+    // Cell index ny * 32 + nx as a bit concatenation.
+    let draw_addr_now: uint<10> = ny.concat(nx);
+    reg(clk) draw_addr_held: uint<10> = draw_addr_now;
+
+    reg(clk) x: uint<5> reset(rst: 0) = match state {
+        State::Idle => 0,
+        State::Exec => match cmd_r {
+            Cmd::Fwd => nx,
+            Cmd::Home => 0,
+            _ => x,
+        },
+        _ => x,
+    };
+    reg(clk) y: uint<5> reset(rst: 0) = match state {
+        State::Idle => 0,
+        State::Exec => match cmd_r {
+            Cmd::Fwd => ny,
+            Cmd::Home => 0,
+            _ => y,
+        },
+        _ => y,
+    };
+    reg(clk) heading: uint<2> reset(rst: 0) = match state {
+        State::Idle => 0,
+        State::Exec => match cmd_r {
+            Cmd::Turn => heading +. 1,
+            Cmd::Home => 0,
+            _ => heading,
+        },
+        _ => heading,
+    };
+    reg(clk) pen: bool reset(rst: true) = match state {
+        State::Idle => true,
+        State::Exec => match cmd_r {
+            Cmd::Penup => false,
+            Cmd::Pendown => true,
+            _ => pen,
+        },
+        _ => pen,
+    };
+
+    reg(clk) pc: uint<7> reset(rst: 0) = match state {
+        State::Idle => 0,
+        State::Exec => pc +. 1,
+        _ => pc,
+    };
+
+    let is_fwd = match cmd_r {
+        Cmd::Fwd => true,
+        _ => false,
+    };
+    reg(clk) state: State reset(rst: State::Idle) = match state {
+        State::Idle => if start { State::Fetch } else { State::Idle },
+        State::Fetch => State::Exec,
+        State::Exec => match cmd_r {
+            Cmd::Halt => State::Done,
+            Cmd::Fwd => if pen { State::Draw } else { State::Fetch },
+            _ => State::Fetch,
+        },
+        State::Draw => State::Fetch,
+        State::Done => State::Done,
+    };
+
+    reg(clk) done_r: bool reset(rst: false) = match state {
+        State::Done => true,
+        _ => false,
+    };
+
+    let in_exec = match state {
+        State::Exec => true,
+        _ => false,
+    };
+    let in_draw = match state {
+        State::Draw => true,
+        _ => false,
+    };
+
+    TurtleFront$(
+        in_exec_fwd_pen: in_exec && is_fwd && pen,
+        in_draw,
+        draw_addr_now,
+        draw_addr_held,
+        done: done_r,
+    )
+}
+
+// ON-CHIP variant: the display is a local RAM (1024 x uint<8>) with a host
+// load port (honored while not drawing) and a debug read port for readback.
+#[no_mangle(all)]
+entity run_turtle_onchip(
+    clk: clock,
+    rst: bool,
+    start: bool,
+    prog_we: bool,
+    prog_addr: uint<7>,
+    prog_raw: uint<3>,
+    disp_we: bool,
+    disp_waddr: uint<10>,
+    disp_wdata: uint<8>,
+    dbg_addr: uint<10>,
+    done_o: inv &bool,
+    dbg_rdata_o: inv &uint<8>,
+) {
+    let front = inst turtle_core(clk, rst, start, prog_we, prog_addr, prog_raw);
+
+    decl disp_r;
+    decl disp_w;
+    let disp = inst std::mem::clocked_memory::<1024, 1, 10, uint<8>>(clk, [disp_w]);
+    let disp_w: (bool, uint<10>, uint<8>) =
+        if front.in_draw { (true, front.draw_addr_held, disp_r +. 1) }
+        else { (disp_we, disp_waddr, disp_wdata) };
+
+    // Read port: the drawing FWD presents the target cell during Exec;
+    // otherwise it serves the debug interface. Registered read (BRAM).
+    let raddr: uint<10> = if front.in_exec_fwd_pen { front.draw_addr_now } else { dbg_addr };
+    reg(clk) disp_r: uint<8> = inst std::mem::read_memory(disp, raddr);
+
+    set done_o = &front.done;
+    set dbg_rdata_o = &disp_r;
+}
+
+// OFF-CHIP variant: the display is an external synchronous SRAM owned by the
+// testbench. The read address goes out during Exec; read data is expected the
+// following cycle (Draw), which also drives the incremented write.
+#[no_mangle(all)]
+entity run_turtle_offchip(
+    clk: clock,
+    rst: bool,
+    start: bool,
+    prog_we: bool,
+    prog_addr: uint<7>,
+    prog_raw: uint<3>,
+    disp_rdata: uint<8>,
+    disp_addr_o: inv &uint<10>,
+    disp_we_o: inv &bool,
+    disp_wdata_o: inv &uint<8>,
+    done_o: inv &bool,
+) {
+    let front = inst turtle_core(clk, rst, start, prog_we, prog_addr, prog_raw);
+
+    let addr: uint<10> =
+        if front.in_draw { front.draw_addr_held } else { front.draw_addr_now };
+
+    set disp_addr_o = &addr;
+    set disp_we_o = &front.in_draw;
+    set disp_wdata_o = &(disp_rdata +. 1);
+    set done_o = &front.done;
+}

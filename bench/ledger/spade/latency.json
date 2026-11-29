@@ -1,0 +1,10 @@
+{
+ "ledger": {
+  "batch": {
+   "exec_cycles": 118,
+   "dyn_instrs": 32,
+   "load_cycles": 32,
+   "avg_ii": 3.688
+  }
+ }
+}

@@ -1,0 +1,14 @@
+# Regenerated on demand by intel/generate.sh and vitis/generate.sh --
+# not tracked, since they're reproducible matchapp output, not source.
+turtle_onchip.cpp
+turtle_onchip_bitpack.cpp
+turtle_onchip_matchopt2.cpp
+turtle_onchip_matchopt3.cpp
+turtle_onchip_matchoptmax.cpp
+turtle_onchip_opt2.cpp
+turtle_offchip.cpp
+turtle_offchip_bitpack.cpp
+turtle_offchip_matchopt2.cpp
+turtle_offchip_matchopt3.cpp
+turtle_offchip_matchoptmax.cpp
+turtle_offchip_opt2.cpp

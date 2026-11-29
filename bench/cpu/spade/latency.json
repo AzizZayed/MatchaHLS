@@ -1,0 +1,30 @@
+{
+ "cpu_onchip": {
+  "fib": {
+   "exec_cycles": 139,
+   "dyn_instrs": 68,
+   "load_cycles": 65,
+   "avg_ii": 2.044
+  },
+  "sum": {
+   "exec_cycles": 72,
+   "dyn_instrs": 32,
+   "load_cycles": 70,
+   "avg_ii": 2.25
+  }
+ },
+ "cpu_offchip": {
+  "fib": {
+   "exec_cycles": 139,
+   "dyn_instrs": 68,
+   "load_cycles": 64,
+   "avg_ii": 2.044
+  },
+  "sum": {
+   "exec_cycles": 72,
+   "dyn_instrs": 32,
+   "load_cycles": 64,
+   "avg_ii": 2.25
+  }
+ }
+}

@@ -1,0 +1,6 @@
+name = "packet_filter_spade"
+
+compiler = {git = "https://gitlab.com/spade-lang/spade.git"}
+
+[simulation]
+testbench_dir = "test"

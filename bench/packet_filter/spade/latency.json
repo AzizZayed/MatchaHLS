@@ -1,0 +1,10 @@
+{
+ "packet_filter": {
+  "stream": {
+   "exec_cycles": 67,
+   "dyn_instrs": 32,
+   "load_cycles": 32,
+   "avg_ii": 2.094
+  }
+ }
+}

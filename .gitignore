@@ -1,0 +1,7 @@
+llvm-project/build/
+*.o
+*.out
+
+# Machine-specific symlink to the (large, reproducible-from-fork-patch/)
+# llvm-project checkout -- see README.md for how to reproduce it.
+/llvm-project

@@ -1,0 +1,22 @@
+# Regenerated on demand by intel/generate.sh and vitis/generate.sh --
+# not tracked, since they're reproducible matchapp output, not source.
+cpu_onchip.cpp
+cpu_offchip.cpp
+cpu_onchip_bitpack.cpp
+cpu_onchip_matchopt2.cpp
+cpu_onchip_matchopt3.cpp
+cpu_onchip_matchoptmax.cpp
+cpu_onchip_opt2.cpp
+cpu_onchip_opt3.cpp
+cpu_onchip_opt4.cpp
+cpu_onchip_opt6.cpp
+cpu_onchip_opt11.cpp
+cpu_offchip_bitpack.cpp
+cpu_offchip_matchopt2.cpp
+cpu_offchip_matchopt3.cpp
+cpu_offchip_matchoptmax.cpp
+cpu_offchip_opt2.cpp
+cpu_offchip_opt3.cpp
+cpu_offchip_opt4.cpp
+cpu_offchip_opt6.cpp
+cpu_offchip_opt11.cpp

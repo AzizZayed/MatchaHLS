@@ -1,0 +1,34 @@
+{
+ "calc": {
+  "(3+4)*5": {
+   "exec_cycles": 15,
+   "dyn_instrs": 6,
+   "load_cycles": 64,
+   "avg_ii": 2.5
+  },
+  "20%3": {
+   "exec_cycles": 11,
+   "dyn_instrs": 4,
+   "load_cycles": 64,
+   "avg_ii": 2.75
+  },
+  "-(7*7)": {
+   "exec_cycles": 13,
+   "dyn_instrs": 5,
+   "load_cycles": 64,
+   "avg_ii": 2.6
+  },
+  "swap_drop": {
+   "exec_cycles": 22,
+   "dyn_instrs": 9,
+   "load_cycles": 64,
+   "avg_ii": 2.444
+  },
+  "100/7": {
+   "exec_cycles": 11,
+   "dyn_instrs": 4,
+   "load_cycles": 64,
+   "avg_ii": 2.75
+  }
+ }
+}

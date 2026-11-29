@@ -1,0 +1,4 @@
+# Regenerated on demand by intel/generate.sh and vitis/generate.sh --
+# not tracked, since they're reproducible matchapp output, not source.
+chstone_mips.cpp
+chstone_mips_bitpack.cpp

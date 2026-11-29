@@ -1,0 +1,49 @@
+// micro 4-arm -- Spade port of bench/micro/intel/micro4.cpp
+// (tagged-union + switch baseline). A purely dispatch kernel: a sum type Op
+// with 4 variants M0..M3, each carrying one int<32> field `a`. The host
+// drives a tag (uint<2>) and `a`; decode() turns the tag into the enum, and a
+// single match dispatches, arm i returning a*(i+1). Output is COMBINATIONAL (0-cycle), matching the s32 result of the C `component int run_micro`.
+//
+// Interface (all primitive ports; #[no_mangle(all)] keeps the names for cocotb
+// and for Quartus/Vivado):
+//   tag       : uint<2> variant selector (0..3)
+//   a         : int<32> payload
+//   result_o  : int<32> = a*(tag+1), valid one cycle after tag/a are applied
+//   rst       : clears the output register
+//
+// Sweeping K sweeps the dispatch mux width; the enum packing the HLS optimizer
+// does by hand (bit-pack the tagged union) is automatic here.
+
+enum Op {
+    M0{a: int<32>},
+    M1{a: int<32>},
+    M2{a: int<32>},
+    M3{a: int<32>},
+}
+
+// Decode the host tag into the sum type (the analog of the C host writing the
+// tagged union). tag is 2 bits so all 4 values are valid variants.
+fn decode(tag: uint<2>, a: int<32>) -> Op {
+    match tag {
+        0 => Op::M0(a),
+        1 => Op::M1(a),
+        2 => Op::M2(a),
+        _ => Op::M3(a),
+    }
+}
+
+#[no_mangle(all)]
+entity run_micro4(
+    tag: uint<2>,
+    a: int<32>,
+    result_o: inv &int<32>,
+) {
+    let op = decode(tag, a);
+    let result: int<32> = match op {
+        Op::M0(a) => a *. 1,
+        Op::M1(a) => a *. 2,
+        Op::M2(a) => a *. 3,
+        Op::M3(a) => a *. 4,
+    };
+    set result_o = &result;   // COMBINATIONAL: no register
+}

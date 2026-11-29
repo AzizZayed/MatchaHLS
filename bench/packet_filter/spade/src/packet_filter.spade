@@ -1,0 +1,120 @@
+// packet_filter -- Spade port of bench/packet_filter/intel/packet_filter.cpp
+// (unoptimized baseline).
+//
+// A stateless firewall over a fixed stream of exactly 32 packets. Each packet
+// is a sum type of four protocol headers; the kernel decides accept/drop per
+// packet and accumulates the verdicts into one uint<32> bitmask (bit n set
+// iff packet n was accepted).
+//
+// Rules (same as C):
+//   TCP  drop dport 23; drop inbound SYN (SYN set, ACK clear) unless dport is
+//        80 or 443; accept everything else
+//   UDP  accept dport 53 only
+//   ICMP drop always
+//   ARP  accept always
+//
+// Timing: II = 2 cycles/packet (Fetch, Exec).
+//
+// Host encoding (pkt_raw, uint<194>):
+//   tag[1:0] (0=Tcp 1=Udp 2=Icmp 3=Arp), src[33:2], dst[65:34],
+//   f1[97:66], f2[129:98], f3[161:130], f4[193:162]
+//   Tcp: sport=f1 dport=f2 len=f3 flags=f4    Udp: sport=f1 dport=f2 len=f3
+//   Icmp: ty=f1 len=f2                        Arp: sip=src tip=dst
+
+enum Packet {
+    Tcp{src: uint<32>, dst: uint<32>, sport: int<32>, dport: int<32>, len: int<32>, flags: int<32>},
+    Udp{src: uint<32>, dst: uint<32>, sport: int<32>, dport: int<32>, len: int<32>},
+    Icmp{src: uint<32>, dst: uint<32>, ty: int<32>, len: int<32>},
+    Arp{sip: uint<32>, tip: uint<32>},
+}
+
+fn decode(raw: uint<194>) -> Packet {
+    let bits = raw.as_bits();
+    let tag: uint<2> = bits[0..2].as_uint();
+    let src: uint<32> = bits[2..34].as_uint();
+    let dst: uint<32> = bits[34..66].as_uint();
+    let f1: int<32> = bits[66..98].as_int();
+    let f2: int<32> = bits[98..130].as_int();
+    let f3: int<32> = bits[130..162].as_int();
+    let f4: int<32> = bits[162..194].as_int();
+    match tag {
+        0 => Packet::Tcp$(src, dst, sport: f1, dport: f2, len: f3, flags: f4),
+        1 => Packet::Udp$(src, dst, sport: f1, dport: f2, len: f3),
+        2 => Packet::Icmp$(src, dst, ty: f1, len: f2),
+        _ => Packet::Arp$(sip: src, tip: dst),
+    }
+}
+
+enum State {
+    Idle,
+    Fetch,
+    Exec,
+    Done,
+}
+
+#[no_mangle(all)]
+entity run_packet_filter(
+    clk: clock,
+    rst: bool,
+    start: bool,
+    pkt_we: bool,
+    pkt_addr: uint<5>,
+    pkt_raw: uint<194>,
+    done_o: inv &bool,
+    verdicts_o: inv &uint<32>,
+) {
+    decl pc;
+    decl state;
+
+    let stream = inst std::mem::clocked_memory::<32, 1, 5, Packet>(
+        clk, [(pkt_we, pkt_addr, decode(pkt_raw))]);
+    let raddr: uint<5> = trunc(pc);
+    reg(clk) pkt_r: Packet reset(rst: Packet::Arp$(sip: 0, tip: 0)) =
+        inst std::mem::read_memory(stream, raddr);
+
+    let accept: bool = match pkt_r {
+        Packet::Tcp$(src: _, dst: _, sport: _, dport, len: _, flags) => {
+            let is_web = dport == 80 || dport == 443;
+            let inbound_syn = (flags & 1) != 0 && (flags & 2) == 0;
+            if dport == 23 { false }
+            else if inbound_syn && !is_web { false }
+            else { true }
+        },
+        Packet::Udp$(src: _, dst: _, sport: _, dport, len: _) => dport == 53,
+        Packet::Icmp$(src: _, dst: _, ty: _, len: _) => false,
+        Packet::Arp$(sip: _, tip: _) => true,
+    };
+
+    let in_exec = match state {
+        State::Exec => true,
+        _ => false,
+    };
+    let one_hot: uint<32> = 1 << zext(pc);
+    reg(clk) verdicts: uint<32> reset(rst: 0) = match state {
+        State::Idle => 0,
+        State::Exec => if accept { verdicts | one_hot } else { verdicts },
+        _ => verdicts,
+    };
+
+    let pc_inc: uint<6> = pc +. 1;
+    reg(clk) pc: uint<6> reset(rst: 0) = match state {
+        State::Idle => 0,
+        State::Exec => pc_inc,
+        _ => pc,
+    };
+
+    reg(clk) state: State reset(rst: State::Idle) = match state {
+        State::Idle => if start { State::Fetch } else { State::Idle },
+        State::Fetch => State::Exec,
+        State::Exec => if pc_inc == 32 { State::Done } else { State::Fetch },
+        State::Done => State::Done,
+    };
+
+    reg(clk) done_r: bool reset(rst: false) = match state {
+        State::Done => true,
+        _ => false,
+    };
+
+    set done_o = &done_r;
+    set verdicts_o = &verdicts;
+}

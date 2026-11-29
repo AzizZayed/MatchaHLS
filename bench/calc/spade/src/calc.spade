@@ -1,0 +1,174 @@
+// calc -- Spade port of bench/calc/intel/calc.cpp (unoptimized baseline).
+//
+// A stack calculator: a program of tagged ops is host-loaded into an on-chip
+// RAM of enum values, then executed by a fetch/execute FSM over a BRAM stack.
+// The sum type + match dispatch is native Spade (enum Op / match), unlike the
+// C tagged-union + switch the HLS baselines use.
+//
+// Interface (all primitive ports; #[no_mangle(all)] keeps the names for cocotb
+// and for Quartus/Vivado):
+//   host load : prog_we/prog_addr/prog_raw, one op per cycle while Idle.
+//               prog_raw is a packed op (tag[3:0], imm[35:4]); decode() turns
+//               it into the Op enum on the way into the RAM, so the kernel
+//               itself only ever sees the sum type.
+//   run       : pulse start (while Idle); poll done_o; result_o is the final
+//               top-of-stack (0 if the stack is empty), as in the C baseline.
+//   reset     : rst re-arms for the next program (memories keep contents).
+//
+// Timing: II = 2 cycles/op (Fetch, Exec); Swap takes 3 (two stack writes
+// through the single write port); Halt latches the result and parks in Done.
+// Program and stack are clocked memories with registered reads (BRAM-style,
+// 1-cycle read latency), matching the hls_memory baselines.
+
+use std::ops::comb_div;
+use std::ops::comb_mod;
+
+enum Op {
+    Push{imm: int<32>},
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Neg,
+    Dup,
+    Swap,
+    Drop,
+    Halt,
+}
+
+// Host-side packed encoding: tag in bits [3:0], imm in bits [35:4].
+fn decode(raw: uint<36>) -> Op {
+    let bits = raw.as_bits();
+    let tag: uint<4> = bits[0..4].as_uint();
+    let imm: int<32> = bits[4..36].as_int();
+    match tag {
+        0 => Op::Push(imm),
+        1 => Op::Add,
+        2 => Op::Sub,
+        3 => Op::Mul,
+        4 => Op::Div,
+        5 => Op::Mod,
+        6 => Op::Neg,
+        7 => Op::Dup,
+        8 => Op::Swap,
+        9 => Op::Drop,
+        _ => Op::Halt,
+    }
+}
+
+enum State {
+    Idle,
+    Fetch,
+    Exec,
+    Swap2,
+    Done,
+}
+
+#[no_mangle(all)]
+entity run_calc(
+    clk: clock,
+    rst: bool,
+    start: bool,
+    prog_we: bool,
+    prog_addr: uint<6>,
+    prog_raw: uint<36>,
+    done_o: inv &bool,
+    result_o: inv &int<32>,
+) {
+    decl pc;
+    decl sp;
+    decl state;
+    decl b_r;
+    decl a_r;
+    decl stack_w;
+
+    // Program memory: 64 ops, host write port, registered read (BRAM).
+    let prog = inst std::mem::clocked_memory::<64, 1, 6, Op>(
+        clk, [(prog_we, prog_addr, decode(prog_raw))]);
+    reg(clk) op_r: Op reset(rst: Op::Halt) = inst std::mem::read_memory(prog, pc);
+
+    // Stack: 32 x int<32>, one write port, two registered read ports
+    // (top of stack and second-of-stack), like the hls_memory stack.
+    let stack = inst std::mem::clocked_memory::<32, 1, 5, int<32>>(clk, [stack_w]);
+    let top_addr: uint<5> = trunc(sp -. 1);
+    let sec_addr: uint<5> = trunc(sp -. 2);
+    reg(clk) b_r: int<32> = inst std::mem::read_memory(stack, top_addr);
+    reg(clk) a_r: int<32> = inst std::mem::read_memory(stack, sec_addr);
+
+    // C semantics: x/0 == 0, x%0 == 0 (explicit guard in the baseline).
+    let div_res: int<32> = if b_r == 0 { 0 } else { comb_div(a_r, b_r) };
+    let mod_res: int<32> = if b_r == 0 { 0 } else { comb_mod(a_r, b_r) };
+
+    let stack_w: (bool, uint<5>, int<32>) = match state {
+        State::Exec => match op_r {
+            Op::Push(imm) => (true, trunc(sp), imm),
+            Op::Add => (true, sec_addr, trunc(a_r + b_r)),
+            Op::Sub => (true, sec_addr, trunc(a_r - b_r)),
+            Op::Mul => (true, sec_addr, trunc(a_r * b_r)),
+            Op::Div => (true, sec_addr, div_res),
+            Op::Mod => (true, sec_addr, mod_res),
+            Op::Neg => (true, top_addr, trunc(0 - b_r)),
+            Op::Dup => (true, trunc(sp), b_r),
+            Op::Swap => (true, top_addr, a_r),
+            Op::Drop => (false, 0, 0),
+            Op::Halt => (false, 0, 0),
+        },
+        // Second half of Swap: sp is unchanged, and b_r re-registered the
+        // old top-of-stack (the write above lands after the read), so this
+        // writes the original top into the second slot.
+        State::Swap2 => (true, sec_addr, b_r),
+        _ => (false, 0, 0),
+    };
+
+    let sp_dec: uint<6> = sp -. 1;
+    let sp_inc: uint<6> = sp +. 1;
+    let sp_next: uint<6> = match op_r {
+        Op::Push(_) => sp_inc,
+        Op::Add => sp_dec,
+        Op::Sub => sp_dec,
+        Op::Mul => sp_dec,
+        Op::Div => sp_dec,
+        Op::Mod => sp_dec,
+        Op::Neg => sp,
+        Op::Dup => sp_inc,
+        Op::Swap => sp,
+        Op::Drop => sp_dec,
+        Op::Halt => sp,
+    };
+    reg(clk) sp: uint<6> reset(rst: 0) = match state {
+        State::Idle => 0,
+        State::Exec => sp_next,
+        _ => sp,
+    };
+
+    reg(clk) pc: uint<6> reset(rst: 0) = match state {
+        State::Idle => 0,
+        State::Exec => pc +. 1,
+        _ => pc,
+    };
+
+    reg(clk) state: State reset(rst: State::Idle) = match state {
+        State::Idle => if start { State::Fetch } else { State::Idle },
+        State::Fetch => State::Exec,
+        State::Exec => match op_r {
+            Op::Halt => State::Done,
+            Op::Swap => State::Swap2,
+            _ => State::Fetch,
+        },
+        State::Swap2 => State::Fetch,
+        State::Done => State::Done,
+    };
+
+    reg(clk) result_r: int<32> reset(rst: 0) = match (state, op_r) {
+        (State::Exec, Op::Halt) => if sp == 0 { 0 } else { b_r },
+        _ => result_r,
+    };
+    reg(clk) done_r: bool reset(rst: false) = match state {
+        State::Done => true,
+        _ => false,
+    };
+
+    set done_o = &done_r;
+    set result_o = &result_r;
+}

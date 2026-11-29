@@ -1,0 +1,9 @@
+# Regenerated on demand by intel/generate.sh and vitis/generate.sh --
+# not tracked, since they're reproducible matchapp output, not source.
+ledger.cpp
+ledger_bitpack.cpp
+ledger_matchopt2.cpp
+ledger_matchopt3.cpp
+ledger_matchoptmax.cpp
+ledger_opt2.cpp
+ledger_opt3.cpp

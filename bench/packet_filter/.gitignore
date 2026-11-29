@@ -1,0 +1,10 @@
+# Regenerated on demand by intel/generate.sh and vitis/generate.sh --
+# not tracked, since they're reproducible matchapp output, not source.
+packet_filter.cpp
+packet_filter_bitpack.cpp
+packet_filter_matchopt2.cpp
+packet_filter_matchopt3.cpp
+packet_filter_matchoptmax.cpp
+packet_filter_opt2.cpp
+packet_filter_opt3.cpp
+packet_filter_opt4.cpp

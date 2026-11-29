@@ -1,0 +1,291 @@
+// cpu -- Spade port of bench/cpu/intel/cpu_onchip.cpp and cpu_offchip.cpp
+// (unoptimized baselines).
+//
+// A 16-bit CPU interpreter: 16 instruction tags in one sum type, dispatched
+// by a single match. The register file is a register array (the C baselines
+// use hls_register), program memory is an on-chip RAM of enum values loaded
+// by the host, and data memory is either an on-chip RAM (run_cpu_onchip,
+// 4096 x int<16>, with a host load port and a debug read port) or an external
+// synchronous SRAM bus (run_cpu_offchip, 32768 x int<16>, 1-cycle read
+// latency, owned by the testbench).
+//
+// Timing: II = 2 cycles/instr (Fetch, Exec); Load takes 3 (extra Mem cycle
+// for the data-memory read); Halt parks in Done.
+//
+// Host encoding of an instruction (prog_raw, uint<20>):
+//   tag[3:0], f1[7:4], f2[11:8], f3[15:12], imm8 = bits[19:12], tgt16 = bits[19:4]
+//   Add/Sub/Mul/And/Or/Xor: rd=f1 rs1=f2 rs2=f3      Shl/Shr/Sar: rd=f1 rs=f2 shamt=f3
+//   Li: rd=f1 imm=imm8                               Load: rd=f1 rs=f2 offset=imm8
+//   Store: rs_val=f1 rs_addr=f2 offset=imm8          Beq/Bne: rs1=f1 rs2=f2 target=imm8
+//   Jmp: target=tgt16                                Halt: tag 15
+
+enum Instr {
+    Add{rd: uint<4>, rs1: uint<4>, rs2: uint<4>},
+    Sub{rd: uint<4>, rs1: uint<4>, rs2: uint<4>},
+    Mul{rd: uint<4>, rs1: uint<4>, rs2: uint<4>},
+    And{rd: uint<4>, rs1: uint<4>, rs2: uint<4>},
+    Or{rd: uint<4>, rs1: uint<4>, rs2: uint<4>},
+    Xor{rd: uint<4>, rs1: uint<4>, rs2: uint<4>},
+    Shl{rd: uint<4>, rs: uint<4>, shamt: uint<4>},
+    Shr{rd: uint<4>, rs: uint<4>, shamt: uint<4>},
+    Sar{rd: uint<4>, rs: uint<4>, shamt: uint<4>},
+    Li{rd: uint<4>, imm: int<8>},
+    Load{rd: uint<4>, rs: uint<4>, offset: int<8>},
+    Store{rs_val: uint<4>, rs_addr: uint<4>, offset: int<8>},
+    Beq{rs1: uint<4>, rs2: uint<4>, target: uint<8>},
+    Bne{rs1: uint<4>, rs2: uint<4>, target: uint<8>},
+    Jmp{target: uint<16>},
+    Halt,
+}
+
+fn decode(raw: uint<20>) -> Instr {
+    let bits = raw.as_bits();
+    let tag: uint<4> = bits[0..4].as_uint();
+    let f1: uint<4> = bits[4..8].as_uint();
+    let f2: uint<4> = bits[8..12].as_uint();
+    let f3: uint<4> = bits[12..16].as_uint();
+    let imm8: int<8> = bits[12..20].as_int();
+    let tgt8: uint<8> = bits[12..20].as_uint();
+    let tgt16: uint<16> = bits[4..20].as_uint();
+    match tag {
+        0 => Instr::Add$(rd: f1, rs1: f2, rs2: f3),
+        1 => Instr::Sub$(rd: f1, rs1: f2, rs2: f3),
+        2 => Instr::Mul$(rd: f1, rs1: f2, rs2: f3),
+        3 => Instr::And$(rd: f1, rs1: f2, rs2: f3),
+        4 => Instr::Or$(rd: f1, rs1: f2, rs2: f3),
+        5 => Instr::Xor$(rd: f1, rs1: f2, rs2: f3),
+        6 => Instr::Shl$(rd: f1, rs: f2, shamt: f3),
+        7 => Instr::Shr$(rd: f1, rs: f2, shamt: f3),
+        8 => Instr::Sar$(rd: f1, rs: f2, shamt: f3),
+        9 => Instr::Li$(rd: f1, imm: imm8),
+        10 => Instr::Load$(rd: f1, rs: f2, offset: imm8),
+        11 => Instr::Store$(rs_val: f1, rs_addr: f2, offset: imm8),
+        12 => Instr::Beq$(rs1: f1, rs2: f2, target: tgt8),
+        13 => Instr::Bne$(rs1: f1, rs2: f2, target: tgt8),
+        14 => Instr::Jmp(tgt16),
+        _ => Instr::Halt,
+    }
+}
+
+// Register-file write: a 16-way mux, the FF-array equivalent of hls_register.
+fn wr_reg(r: [int<16>; 16], idx: uint<4>, v: int<16>) -> [int<16>; 16] {
+    [
+        if idx == 0 { v } else { r[0] },
+        if idx == 1 { v } else { r[1] },
+        if idx == 2 { v } else { r[2] },
+        if idx == 3 { v } else { r[3] },
+        if idx == 4 { v } else { r[4] },
+        if idx == 5 { v } else { r[5] },
+        if idx == 6 { v } else { r[6] },
+        if idx == 7 { v } else { r[7] },
+        if idx == 8 { v } else { r[8] },
+        if idx == 9 { v } else { r[9] },
+        if idx == 10 { v } else { r[10] },
+        if idx == 11 { v } else { r[11] },
+        if idx == 12 { v } else { r[12] },
+        if idx == 13 { v } else { r[13] },
+        if idx == 14 { v } else { r[14] },
+        if idx == 15 { v } else { r[15] },
+    ]
+}
+
+enum State {
+    Idle,
+    Fetch,
+    Exec,
+    Mem,
+    Done,
+}
+
+// Everything except the data memory, shared by both variants.
+// ls_addr16 is the full 16-bit load/store address (regs[rs] + offset); the
+// caller truncates it to its address width. mem_rdata is the loaded value,
+// consumed during Mem.
+struct CpuFront {
+    is_load: bool,
+    is_store: bool,
+    store_data: int<16>,
+    ls_addr16: uint<16>,
+    done: bool,
+}
+
+entity cpu_core(
+    clk: clock,
+    rst: bool,
+    start: bool,
+    prog_we: bool,
+    prog_addr: uint<6>,
+    prog_raw: uint<20>,
+    mem_rdata: int<16>,
+) -> CpuFront {
+    decl pc;
+    decl state;
+    decl regs;
+
+    let prog = inst std::mem::clocked_memory::<64, 1, 6, Instr>(
+        clk, [(prog_we, prog_addr, decode(prog_raw))]);
+    reg(clk) instr_r: Instr reset(rst: Instr::Halt) = inst std::mem::read_memory(prog, pc);
+
+    // Load/store address: regs[rs] + sign-extended offset, as in C.
+    let ls_addr_i: int<16> = match instr_r {
+        Instr::Load$(rd: _, rs, offset) => trunc(regs[rs] + sext(offset)),
+        Instr::Store$(rs_val: _, rs_addr, offset) => trunc(regs[rs_addr] + sext(offset)),
+        _ => 0,
+    };
+    let ls_addr16: uint<16> = ls_addr_i.as_uint();
+
+    let is_load = match instr_r {
+        Instr::Load$(rd: _, rs: _, offset: _) => true,
+        _ => false,
+    };
+    let is_store = match instr_r {
+        Instr::Store$(rs_val: _, rs_addr: _, offset: _) => true,
+        _ => false,
+    };
+    let is_halt = match instr_r {
+        Instr::Halt => true,
+        _ => false,
+    };
+    let store_data: int<16> = match instr_r {
+        Instr::Store$(rs_val, rs_addr: _, offset: _) => regs[rs_val],
+        _ => 0,
+    };
+
+    let alu_wb: Option<(uint<4>, int<16>)> = match instr_r {
+        Instr::Add$(rd, rs1, rs2) => Some((rd, trunc(regs[rs1] + regs[rs2]))),
+        Instr::Sub$(rd, rs1, rs2) => Some((rd, trunc(regs[rs1] - regs[rs2]))),
+        Instr::Mul$(rd, rs1, rs2) => Some((rd, trunc(regs[rs1] * regs[rs2]))),
+        Instr::And$(rd, rs1, rs2) => Some((rd, regs[rs1] & regs[rs2])),
+        Instr::Or$(rd, rs1, rs2) => Some((rd, regs[rs1] | regs[rs2])),
+        Instr::Xor$(rd, rs1, rs2) => Some((rd, regs[rs1] ^ regs[rs2])),
+        Instr::Shl$(rd, rs, shamt) => Some((rd, regs[rs] << sext(shamt.to_int()))),
+        Instr::Shr$(rd, rs, shamt) => Some((rd, (regs[rs].as_uint() >> zext(shamt)).as_int())),
+        Instr::Sar$(rd, rs, shamt) => Some((rd, regs[rs] >>> sext(shamt.to_int()))),
+        Instr::Li$(rd, imm) => Some((rd, sext(imm))),
+        _ => None,
+    };
+
+    let regs_next: [int<16>; 16] = match state {
+        State::Idle => [0; 16],
+        State::Exec => match alu_wb {
+            Some((rd, v)) => wr_reg(regs, rd, v),
+            None => regs,
+        },
+        State::Mem => match instr_r {
+            Instr::Load$(rd, rs: _, offset: _) => wr_reg(regs, rd, mem_rdata),
+            _ => regs,
+        },
+        _ => regs,
+    };
+    reg(clk) regs: [int<16>; 16] reset(rst: [0; 16]) = regs_next;
+
+    let pc_inc: uint<6> = pc +. 1;
+    let pc_next: uint<6> = match instr_r {
+        Instr::Beq$(rs1, rs2, target) =>
+            if regs[rs1] == regs[rs2] { trunc(target) } else { pc_inc },
+        Instr::Bne$(rs1, rs2, target) =>
+            if regs[rs1] != regs[rs2] { trunc(target) } else { pc_inc },
+        Instr::Jmp(target) => trunc(target),
+        _ => pc_inc,
+    };
+    reg(clk) pc: uint<6> reset(rst: 0) = match state {
+        State::Idle => 0,
+        State::Exec => pc_next,
+        _ => pc,
+    };
+
+    reg(clk) state: State reset(rst: State::Idle) = match state {
+        State::Idle => if start { State::Fetch } else { State::Idle },
+        State::Fetch => State::Exec,
+        State::Exec =>
+            if is_halt { State::Done }
+            else if is_load { State::Mem }
+            else { State::Fetch },
+        State::Mem => State::Fetch,
+        State::Done => State::Done,
+    };
+
+    reg(clk) done_r: bool reset(rst: false) = match state {
+        State::Done => true,
+        _ => false,
+    };
+
+    let in_idle = match state {
+        State::Idle => true,
+        _ => false,
+    };
+    let in_exec = match state {
+        State::Exec => true,
+        _ => false,
+    };
+
+    CpuFront$(
+        is_load: in_exec && is_load,
+        is_store: in_exec && is_store,
+        store_data,
+        ls_addr16,
+        done: done_r,
+    )
+}
+
+// ON-CHIP variant: data memory is a local RAM (4096 x int<16>) with a host
+// load port (honored while idle) and a debug read port for result readback.
+#[no_mangle(all)]
+entity run_cpu_onchip(
+    clk: clock,
+    rst: bool,
+    start: bool,
+    prog_we: bool,
+    prog_addr: uint<6>,
+    prog_raw: uint<20>,
+    dmem_we: bool,
+    dmem_waddr: uint<12>,
+    dmem_wdata: int<16>,
+    dbg_addr: uint<12>,
+    done_o: inv &bool,
+    dbg_rdata_o: inv &int<16>,
+) {
+    decl dmem_r;
+    let front = inst cpu_core(clk, rst, start, prog_we, prog_addr, prog_raw, dmem_r);
+    let ls_addr: uint<12> = trunc(front.ls_addr16);
+
+    decl dmem_w;
+    let dmem = inst std::mem::clocked_memory::<4096, 1, 12, int<16>>(clk, [dmem_w]);
+    let dmem_w: (bool, uint<12>, int<16>) =
+        if front.is_store { (true, ls_addr, front.store_data) }
+        else { (dmem_we, dmem_waddr, dmem_wdata) };
+
+    // One read port: the executing Load owns it; otherwise it serves the
+    // debug interface. Registered read = BRAM, 1-cycle latency.
+    let raddr: uint<12> = if front.is_load { ls_addr } else { dbg_addr };
+    reg(clk) dmem_r: int<16> = inst std::mem::read_memory(dmem, raddr);
+
+    set done_o = &front.done;
+    set dbg_rdata_o = &dmem_r;
+}
+
+// OFF-CHIP variant: data memory is an external synchronous SRAM owned by the
+// testbench. Address/write are presented during Exec; read data is expected
+// to be valid the following cycle (consumed during Mem).
+#[no_mangle(all)]
+entity run_cpu_offchip(
+    clk: clock,
+    rst: bool,
+    start: bool,
+    prog_we: bool,
+    prog_addr: uint<6>,
+    prog_raw: uint<20>,
+    mem_rdata: int<16>,
+    mem_addr_o: inv &uint<15>,
+    mem_we_o: inv &bool,
+    mem_wdata_o: inv &int<16>,
+    done_o: inv &bool,
+) {
+    let front = inst cpu_core(clk, rst, start, prog_we, prog_addr, prog_raw, mem_rdata);
+    let ls_addr: uint<15> = trunc(front.ls_addr16);
+
+    set mem_addr_o = &ls_addr;
+    set mem_we_o = &front.is_store;
+    set mem_wdata_o = &front.store_data;
+    set done_o = &front.done;
+}

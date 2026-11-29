@@ -1,0 +1,137 @@
+// micro 32-arm -- Spade port of bench/micro/intel/micro32.cpp
+// (tagged-union + switch baseline). A purely dispatch kernel: a sum type Op
+// with 32 variants M0..M31, each carrying one int<32> field `a`. The host
+// drives a tag (uint<5>) and `a`; decode() turns the tag into the enum, and a
+// single match dispatches, arm i returning a*(i+1). Output is registered
+// (1-cycle), matching the s32 result of the C `component int run_micro`.
+//
+// Interface (all primitive ports; #[no_mangle(all)] keeps the names for cocotb
+// and for Quartus/Vivado):
+//   tag       : uint<5> variant selector (0..31)
+//   a         : int<32> payload
+//   result_o  : int<32> = a*(tag+1), valid one cycle after tag/a are applied
+//   rst       : clears the output register
+//
+// Sweeping K sweeps the dispatch mux width; the enum packing the HLS optimizer
+// does by hand (bit-pack the tagged union) is automatic here.
+
+enum Op {
+    M0{a: int<32>},
+    M1{a: int<32>},
+    M2{a: int<32>},
+    M3{a: int<32>},
+    M4{a: int<32>},
+    M5{a: int<32>},
+    M6{a: int<32>},
+    M7{a: int<32>},
+    M8{a: int<32>},
+    M9{a: int<32>},
+    M10{a: int<32>},
+    M11{a: int<32>},
+    M12{a: int<32>},
+    M13{a: int<32>},
+    M14{a: int<32>},
+    M15{a: int<32>},
+    M16{a: int<32>},
+    M17{a: int<32>},
+    M18{a: int<32>},
+    M19{a: int<32>},
+    M20{a: int<32>},
+    M21{a: int<32>},
+    M22{a: int<32>},
+    M23{a: int<32>},
+    M24{a: int<32>},
+    M25{a: int<32>},
+    M26{a: int<32>},
+    M27{a: int<32>},
+    M28{a: int<32>},
+    M29{a: int<32>},
+    M30{a: int<32>},
+    M31{a: int<32>},
+}
+
+// Decode the host tag into the sum type (the analog of the C host writing the
+// tagged union). tag is 5 bits so all 32 values are valid variants.
+fn decode(tag: uint<5>, a: int<32>) -> Op {
+    match tag {
+        0 => Op::M0(a),
+        1 => Op::M1(a),
+        2 => Op::M2(a),
+        3 => Op::M3(a),
+        4 => Op::M4(a),
+        5 => Op::M5(a),
+        6 => Op::M6(a),
+        7 => Op::M7(a),
+        8 => Op::M8(a),
+        9 => Op::M9(a),
+        10 => Op::M10(a),
+        11 => Op::M11(a),
+        12 => Op::M12(a),
+        13 => Op::M13(a),
+        14 => Op::M14(a),
+        15 => Op::M15(a),
+        16 => Op::M16(a),
+        17 => Op::M17(a),
+        18 => Op::M18(a),
+        19 => Op::M19(a),
+        20 => Op::M20(a),
+        21 => Op::M21(a),
+        22 => Op::M22(a),
+        23 => Op::M23(a),
+        24 => Op::M24(a),
+        25 => Op::M25(a),
+        26 => Op::M26(a),
+        27 => Op::M27(a),
+        28 => Op::M28(a),
+        29 => Op::M29(a),
+        30 => Op::M30(a),
+        _ => Op::M31(a),
+    }
+}
+
+#[no_mangle(all)]
+entity run_micro32(
+    clk: clock,
+    rst: bool,
+    tag: uint<5>,
+    a: int<32>,
+    result_o: inv &int<32>,
+) {
+    let op = decode(tag, a);
+    let result: int<32> = match op {
+        Op::M0(a) => a *. 1,
+        Op::M1(a) => a *. 2,
+        Op::M2(a) => a *. 3,
+        Op::M3(a) => a *. 4,
+        Op::M4(a) => a *. 5,
+        Op::M5(a) => a *. 6,
+        Op::M6(a) => a *. 7,
+        Op::M7(a) => a *. 8,
+        Op::M8(a) => a *. 9,
+        Op::M9(a) => a *. 10,
+        Op::M10(a) => a *. 11,
+        Op::M11(a) => a *. 12,
+        Op::M12(a) => a *. 13,
+        Op::M13(a) => a *. 14,
+        Op::M14(a) => a *. 15,
+        Op::M15(a) => a *. 16,
+        Op::M16(a) => a *. 17,
+        Op::M17(a) => a *. 18,
+        Op::M18(a) => a *. 19,
+        Op::M19(a) => a *. 20,
+        Op::M20(a) => a *. 21,
+        Op::M21(a) => a *. 22,
+        Op::M22(a) => a *. 23,
+        Op::M23(a) => a *. 24,
+        Op::M24(a) => a *. 25,
+        Op::M25(a) => a *. 26,
+        Op::M26(a) => a *. 27,
+        Op::M27(a) => a *. 28,
+        Op::M28(a) => a *. 29,
+        Op::M29(a) => a *. 30,
+        Op::M30(a) => a *. 31,
+        Op::M31(a) => a *. 32,
+    };
+    reg(clk) result_r: int<32> reset(rst: 0) = result;
+    set result_o = &result_r;
+}

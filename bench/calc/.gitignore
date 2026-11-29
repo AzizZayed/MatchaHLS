@@ -1,0 +1,11 @@
+# Regenerated on demand by intel/generate.sh and vitis/generate.sh --
+# not tracked, since they're reproducible matchapp output, not source.
+calc_bitpack.cpp
+calc_matchopt2.cpp
+calc_matchopt3.cpp
+calc_matchoptmax.cpp
+calc_opt2.cpp
+calc_opt3.cpp
+calc_opt4.cpp
+calc_opt6.cpp
+calc_opt8.cpp
