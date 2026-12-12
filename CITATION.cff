@@ -1,0 +1,51 @@
+cff-version: 1.2.0
+message: "If you use MatchaHLS, please cite the paper below."
+type: software
+title: "MatchaHLS"
+abstract: >-
+  MatchaHLS brings sum types and pattern matching to existing C/C++
+  high-level synthesis toolchains. This repository contains matchapp, its
+  source-to-source compiler, and the benchmarks from the DATE 2027 paper.
+authors:
+  - given-names: Abd-El-Aziz
+    family-names: Zayed
+    affiliation: McGill University
+    orcid: "https://orcid.org/0009-0006-5225-5111"
+  - given-names: Paul
+    family-names: Teng
+    affiliation: McGill University
+    orcid: "https://orcid.org/0009-0002-4430-595X"
+  - given-names: Christophe
+    family-names: Dubach
+    affiliation: McGill University
+    orcid: "https://orcid.org/0000-0003-4811-2469"
+repository-code: "https://github.com/AzizZayed/MatchaHLS"
+# The full license is Apache-2.0 WITH LLVM-exception (see LICENSE).
+# CFF only accepts plain SPDX license IDs; the LLVM exception only adds permissions.
+license: Apache-2.0
+keywords:
+  - high-level synthesis
+  - pattern matching
+  - sum types
+  - FPGA
+version: v1.0-date27
+date-released: "2026-12-12"
+preferred-citation:
+  type: conference-paper
+  title: "MatchaHLS: Bringing Pattern Matching to Existing High-Level Synthesis Toolchains"
+  authors:
+    - given-names: Abd-El-Aziz
+      family-names: Zayed
+      orcid: "https://orcid.org/0009-0006-5225-5111"
+    - given-names: Paul
+      family-names: Teng
+      orcid: "https://orcid.org/0009-0002-4430-595X"
+    - given-names: Christophe
+      family-names: Dubach
+      orcid: "https://orcid.org/0000-0003-4811-2469"
+  collection-title: "Design, Automation and Test in Europe Conference (DATE)"
+  conference:
+    name: "Design, Automation and Test in Europe Conference (DATE 2027)"
+    city: Dresden
+    country: DE
+  year: 2027

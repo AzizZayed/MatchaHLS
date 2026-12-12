@@ -124,3 +124,9 @@ If you use MatchaHLS, please consider citing the relevant publication:
     note = {To appear}
 }
 ```
+
+## License
+
+MatchaHLS is licensed under the Apache License v2.0 with LLVM Exceptions,
+the same license as LLVM/Clang. See [LICENSE](LICENSE).
+The CHStone-derived `bench/chstone_mips` code keeps its original copyright notice.
