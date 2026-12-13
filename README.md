@@ -125,6 +125,9 @@ If you use MatchaHLS, please consider citing the relevant publication:
 }
 ```
 
+The exact version of the compiler and benchmarks used in the paper is archived
+on Zenodo: https://doi.org/10.5281/zenodo.25139072
+
 ## License
 
 MatchaHLS is licensed under the Apache License v2.0 with LLVM Exceptions,

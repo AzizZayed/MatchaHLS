@@ -15,11 +15,8 @@ authors:
     family-names: Teng
     affiliation: McGill University
     orcid: "https://orcid.org/0009-0002-4430-595X"
-  - given-names: Christophe
-    family-names: Dubach
-    affiliation: McGill University
-    orcid: "https://orcid.org/0000-0003-4811-2469"
 repository-code: "https://github.com/AzizZayed/MatchaHLS"
+doi: 10.5281/zenodo.25139072
 # The full license is Apache-2.0 WITH LLVM-exception (see LICENSE).
 # CFF only accepts plain SPDX license IDs; the LLVM exception only adds permissions.
 license: Apache-2.0
@@ -29,7 +26,7 @@ keywords:
   - sum types
   - FPGA
 version: v1.0-date27
-date-released: "2026-12-12"
+date-released: "2026-12-13"
 preferred-citation:
   type: conference-paper
   title: "MatchaHLS: Bringing Pattern Matching to Existing High-Level Synthesis Toolchains"
